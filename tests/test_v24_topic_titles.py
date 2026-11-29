@@ -36,9 +36,9 @@ def test_queue_with_multiword_title_is_posted_in_current_topic(tmp_path, handler
     assert queue['title'] == 'Высшая математика'
     assert queue['message_thread_id'] == 711
     assert queue['lesson_at'] == utc_iso(future.replace(second=0, microsecond=0))
-    assert [call[0] for call in bot.calls] == ['get_member', 'send', 'delete']
-    assert bot.calls[1][1] == -10042
-    assert bot.calls[1][4]['message_thread_id'] == 711
+    assert [call[0] for call in bot.calls] == ['send', 'delete']
+    assert bot.calls[0][1] == -10042
+    assert bot.calls[0][4]['message_thread_id'] == 711
 
 
 @pytest.mark.parametrize('command', [

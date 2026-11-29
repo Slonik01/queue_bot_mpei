@@ -188,6 +188,7 @@ def test_group_commands_are_ephemeral(handler_module):
     asyncio.run(handler_module.register_commands(bot))
     assert len(bot.calls)==4
     assert all(getattr(cmd, 'is_ephemeral', False) for call in bot.calls[1:] for cmd in call[3])
+    assert {cmd.command for cmd in bot.calls[2][3]} == {'queue'}
     assert all(not getattr(cmd, 'is_ephemeral', False) for cmd in bot.calls[0][3])
     assert 'info' in [x.command for x in bot.calls[0][3]]
 

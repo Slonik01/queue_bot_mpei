@@ -47,7 +47,7 @@ def test_group_reference_layout_and_colored_buttons(tmp_path):
     assert styles[f'leave:{qid}'] == 'danger'
 
 
-def test_unprivileged_user_cannot_create_even_if_legacy_global_admin(tmp_path, handler_module):
+def test_regular_group_member_can_create_queue(tmp_path, handler_module):
     cfg = Settings(); cfg.admins = {202}
     db = Database(str(tmp_path / 'denied.sqlite3'))
     svc = QueueService(db, cfg)
@@ -59,8 +59,8 @@ def test_unprivileged_user_cannot_create_even_if_legacy_global_admin(tmp_path, h
                         text=f'/queue Прога {when} 3м',message_id=350,
                         message_thread_id=999,ephemeral_message_id=None)
     asyncio.run(handler_module.create_queue(msg,bot))
-    assert not db.one('SELECT * FROM queues')
-    assert [call[0] for call in bot.calls] == ['get_member', 'delete']
+    assert db.one('SELECT * FROM queues')['creator_id'] == 202
+    assert [call[0] for call in bot.calls] == ['send', 'delete']
 
 
 def test_unprivileged_user_cannot_close_existing_queue(tmp_path,handler_module):
@@ -83,7 +83,7 @@ def test_stats_removed_from_menu_and_private_info(handler_module):
     asyncio.run(handler_module.register_commands(bot))
     menus=[c[3] for c in bot.calls if c[0]=='set_commands']
     assert all(cmd.command != 'stats' for menu in menus for cmd in menu)
-    assert menus[2] == [] and menus[3] == []
+    assert {c.command for c in menus[2]} == {'queue'} and menus[3] == []
     assert '/stats' not in handler_module.INFO
     assert not hasattr(handler_module,'stats_cmd')
     assert not hasattr(handler_module,'stats_panel')

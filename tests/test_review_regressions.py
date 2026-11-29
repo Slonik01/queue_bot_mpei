@@ -20,15 +20,17 @@ def test_topic_identity_survives_rename_and_cancelled_queue_can_be_recreated(tmp
     subject_id = db.queue(first)['subject_id']
     db.exec('INSERT INTO fairness(subject_id,user_id,balance) VALUES(?,?,?)', (subject_id, 1, 17))
 
-    with pytest.raises(DomainError, match='уже существует'):
-        svc.create(-100, 1, 'Renamed', start, 1, message_thread_id=42)
-    svc.cancel(first)
     second = svc.create(-100, 1, 'Renamed', start, 1, message_thread_id=42)
+    # Two queues for the same lesson are independent, including cancellation.
+    svc.cancel(first)
+    third = svc.create(-100, 1, 'Renamed', start, 1, message_thread_id=42)
     other = svc.create(-100, 1, 'Renamed', start, 1, message_thread_id=43)
     assert db.queue(first)['status'] == 'cancelled'
     assert db.queue(first)['title'] == 'Original'
+    assert db.queue(second)['status'] == 'registration'
     assert db.queue(second)['title'] == 'Renamed'
     assert db.queue(second)['subject_id'] == subject_id
+    assert db.queue(third)['subject_id'] == subject_id
     assert db.queue(other)['subject_id'] != subject_id
     assert db.one('SELECT balance FROM fairness WHERE subject_id=?', (subject_id,))[0] == 17
 
@@ -81,11 +83,10 @@ def test_legacy_database_merges_topic_history_and_keeps_dependent_rows(tmp_path)
     assert subject_id == db.queue(2)['subject_id']
     assert db.one('SELECT balance FROM fairness WHERE subject_id=?', (subject_id,))[0] == 23
     svc.cancel(2)
-    with pytest.raises(DomainError, match='уже существует'):
-        svc.create(-100, 1, 'Today', datetime.fromisoformat(start), 1, message_thread_id=42)
-    svc.cancel(1)
     fresh = svc.create(-100, 1, 'Today', datetime.fromisoformat(start), 1, message_thread_id=42)
     assert fresh > 50
+    assert db.queue(1)['status'] == 'registration'  # another queue is untouched
+    assert db.queue(fresh)['subject_id'] == subject_id
 
 
 def test_expired_swap_is_committed_before_reporting_an_error(tmp_path):
@@ -147,7 +148,7 @@ def test_failed_publication_can_be_retried_for_same_lesson(tmp_path, handler_mod
 
     unavailable = UnavailableBot()
     asyncio.run(handler_module.create_queue(message, unavailable))
-    assert [call[0] for call in unavailable.calls] == ['get_member', 'delete']
+    assert [call[0] for call in unavailable.calls] == ['delete']
     asyncio.run(handler_module.create_queue(message, FakeBot()))
     queues = db.all('SELECT status,group_message_id FROM queues ORDER BY id')
     assert [tuple(q) for q in queues] == [('cancelled', None), ('registration', 12345)]

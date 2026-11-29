@@ -98,22 +98,10 @@ QUEUE_INDEXES = (
         WHERE message_thread_id IS NOT NULL""",
 )
 
-# Old topics can have two historical queues for the same lesson after their
-# subject IDs are merged. Keep both rows and prohibit any new conflict.
-QUEUE_CONFLICT = """
-    SELECT RAISE(ABORT, 'duplicate_queue') WHERE EXISTS (
-        SELECT 1 FROM queues WHERE subject_id=NEW.subject_id AND lesson_at=NEW.lesson_at
-        AND status!='cancelled');
-"""
+# Multiple independent queues may now share a subject and lesson time.
+# These obsolete guards are removed during initialization for existing databases.
+OBSOLETE_QUEUE_TRIGGERS = ('prevent_duplicate_queue', 'prevent_queue_key_conflict')
 QUEUE_TRIGGERS = (
-    f"""CREATE TRIGGER IF NOT EXISTS prevent_duplicate_queue
-        BEFORE INSERT ON queues WHEN NEW.status!='cancelled'
-        BEGIN {QUEUE_CONFLICT} END""",
-    f"""CREATE TRIGGER IF NOT EXISTS prevent_queue_key_conflict
-        BEFORE UPDATE OF subject_id,lesson_at,status ON queues
-        WHEN NEW.status!='cancelled' AND (OLD.status='cancelled'
-            OR NEW.subject_id!=OLD.subject_id OR NEW.lesson_at!=OLD.lesson_at)
-        BEGIN {QUEUE_CONFLICT} END""",
     """CREATE TRIGGER IF NOT EXISTS refresh_queue_member_name
         AFTER UPDATE OF name ON users WHEN NEW.name!=OLD.name
         BEGIN
@@ -210,6 +198,11 @@ class Database:
                 elif 'use_preferences' not in columns:
                     conn.execute('''ALTER TABLE queues ADD COLUMN use_preferences INTEGER
                         NOT NULL DEFAULT 1 CHECK(use_preferences IN (0,1))''')
+                # v2.9: the previous DB triggers rejected a second queue for
+                # the same topic and lesson. Drop them in the same transaction
+                # as schema checks so existing databases are upgraded in place.
+                for name in OBSOLETE_QUEUE_TRIGGERS:
+                    conn.execute(f'DROP TRIGGER IF EXISTS {name}')
                 for statement in (*QUEUE_INDEXES, *QUEUE_TRIGGERS):
                     conn.execute(statement)
             conn.execute('PRAGMA foreign_keys=ON')

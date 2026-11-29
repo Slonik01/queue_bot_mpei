@@ -13,7 +13,7 @@ def test_group_commands_registered_ephemeral(handler_module):
     private, admins, members, default = [c[3] for c in calls]
     assert {'start','my','info','help'} == {cmd.command for cmd in private}
     assert {'queue','close_reg','finish_lesson','cancel'} == {cmd.command for cmd in admins}
-    assert not members and not default
+    assert {cmd.command for cmd in members} == {'queue'} and not default
     assert all(cmd.is_ephemeral is True for cmd in admins)
     assert all(getattr(cmd,'is_ephemeral',None) is None for cmd in private)
 
