@@ -88,8 +88,9 @@ async def register_commands(bot):
         ('info', 'Описание работы бота'),
         ('help', 'Помощь'),
     ]
+    create_command = ('queue', 'Создать очередь: /queue [предмет] дата время срок [0 или 1]')
     group_admin = [
-        ('queue', 'Создать очередь: /queue [предмет] дата время срок [0 или 1]'),
+        create_command,
         ('close_reg', 'Закрыть запись: /close_reg ID'),
         ('finish_lesson', 'Завершить пару: /finish_lesson ID'),
         ('cancel', 'Отменить очередь: /cancel ID'),
@@ -103,9 +104,12 @@ async def register_commands(bot):
          for command, description in group_admin],
         scope=BotCommandScopeAllChatAdministrators(),
     )
-    # Ordinary members see no bot commands in the group's slash menu.
-    # Runtime permission checks below still apply to commands typed manually.
-    await bot.set_my_commands([], scope=BotCommandScopeAllGroupChats())
+    # Ordinary group members may create queues. Administrative actions stay
+    # in the administrators' menu and are checked again in their handlers.
+    await bot.set_my_commands(
+        [BotCommand(command=create_command[0], description=create_command[1], is_ephemeral=True)],
+        scope=BotCommandScopeAllGroupChats(),
+    )
     # Clear old BotFather/default menus, which could otherwise leak into groups.
     await bot.set_my_commands([], scope=BotCommandScopeDefault())
 
@@ -237,7 +241,7 @@ async def is_member(bot, chat_id, uid):
 
 INFO = (
     '📘 <b>Как работает бот очередей</b>\n\n'
-    '1. Администратор создаёт очередь в нужной теме командой '
+    '1. Любой участник группы создаёт очередь в нужной теме командой '
     '<code>/queue [предмет] дата время срок_записи [режим]</code>. '
     'Без предмета берётся известное название темы или название чата.\n'
     '2. Участник нажимает «Записаться» в группе. В режиме 1 (по умолчанию) '
@@ -253,11 +257,11 @@ INFO = (
     'удаляются. Никаких опросов и переноса мест на следующую пару.\n'
     'Расписание пар: 1 — 09:20; 2 — 11:10; 3 — 13:45; 4 — 15:35.\n\n'
     '<b>В личке:</b> /start, /my, /info, /help.\n'
-    '<b>Администраторы в группе:</b> /queue, /close_reg ID, /finish_lesson ID, /cancel ID.\n'
-    'Групповые команды доступны только администраторам.'
+    '<b>Все участники группы:</b> /queue.\n'
+    '<b>Только администраторы:</b> /close_reg ID, /finish_lesson ID, /cancel ID.'
 )
 HELP = ('📚 /info — подробное описание; /my — мои очереди. '
-        'В группе только для администраторов: /queue, /close_reg, /finish_lesson, /cancel.')
+        'В группе для всех: /queue. Для администраторов: /close_reg, /finish_lesson, /cancel.')
 
 
 @router.message(Command('help', 'info'), F.chat.type == 'private')
@@ -366,7 +370,9 @@ async def create_queue(message: Message, bot: Bot):
             use_preferences = parts.pop() == '1'
         if len(parts) < 3:
             return
-        if not message.from_user or not await is_admin(bot, message.chat.id, message.from_user.id):
+        # Only a group participant can send this command in the group. Unlike
+        # /close_reg, /finish_lesson and /cancel, /queue is open to everyone.
+        if not message.from_user:
             return
         date, time, duration = parts[-3:]
         lesson = parse_lesson_time(f'{date} {time}')

@@ -2,7 +2,6 @@
 import json
 import random
 import secrets
-import sqlite3
 from datetime import datetime, timedelta, timezone
 from queuebot.config import utc_iso, utc_now
 from queuebot.optimizer import Assignment, Candidate, satisfaction
@@ -38,17 +37,14 @@ class QueueService:
                     ON CONFLICT(chat_id,message_thread_id) WHERE message_thread_id IS NOT NULL
                     DO UPDATE SET title=excluded.title RETURNING id""",
                     (chat_id, title, message_thread_id)).fetchone()
-            try:
-                cur = conn.execute('''INSERT INTO queues(subject_id,chat_id,creator_id,lesson_at,
-                    closes_at,status,seed,seed_hash,created_at,message_thread_id,title,use_preferences)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
-                    (subject['id'],chat_id,creator_id,utc_iso(lesson_at),
-                     utc_iso(now+timedelta(hours=hours)),'registration',seed,digest,utc_iso(now),
-                     message_thread_id,title,int(use_preferences)))
-            except sqlite3.IntegrityError as exc:
-                if str(exc) == 'duplicate_queue':
-                    raise DomainError('Очередь на эту дату и предмет уже существует.') from exc
-                raise
+            # Queue identity is the generated ID, not (subject, lesson time):
+            # several submissions can run independently in the same topic.
+            cur = conn.execute('''INSERT INTO queues(subject_id,chat_id,creator_id,lesson_at,
+                closes_at,status,seed,seed_hash,created_at,message_thread_id,title,use_preferences)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                (subject['id'],chat_id,creator_id,utc_iso(lesson_at),
+                 utc_iso(now+timedelta(hours=hours)),'registration',seed,digest,utc_iso(now),
+                 message_thread_id,title,int(use_preferences)))
             return cur.lastrowid
 
     def signup(self, qid, uid):

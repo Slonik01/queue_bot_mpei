@@ -56,14 +56,14 @@ def _model(people, positions, total, floor=None, weights=None, noise=None):
     return model, xs, util
 
 
-def _solve(model, xs, max_seconds=8):
+def _solve(model, xs, max_seconds=8, accept_feasible=False):
     if cp_model is None:
         raise RuntimeError('OR-Tools is not installed')
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = max_seconds
     solver.parameters.num_search_workers = 1
     status = solver.solve(model)
-    if status != cp_model.OPTIMAL:
+    if status != cp_model.OPTIMAL and not (accept_feasible and status == cp_model.FEASIBLE):
         # Never silently violate the 95% guarantee or pretend a suboptimal first stage is optimal.
         raise RuntimeError(f'Точный оптимум не найден (статус {solver.status_name(status)}).')
     return solver, {i: next(j for j in range(len(xs)) if solver.value(xs[i][j]))
@@ -82,12 +82,8 @@ class Assignment:
         self.fixed = {p.user_id: i+1 for i, p in enumerate(self.priority)}
         self.positions = list(range(len(self.priority)+1, self.total+1))
         if self.ordinary:
-            if cp_model is None:
-                self.max_utility = self._scipy_solve()[1]
-            else:
-                mod, xs, _ = _model(self.ordinary, self.positions, self.total)
-                solver, _ = _solve(mod, xs)
-                self.max_utility = int(round(solver.objective_value))
+            # Быстрое вычисление точного максимума
+            self.max_utility = self._scipy_solve()[1]
             self.floor = (95 * self.max_utility + 99) // 100
         else:
             self.max_utility = self.floor = 0
@@ -111,7 +107,7 @@ class Assignment:
         else:
             mod, xs, _ = _model(self.ordinary, self.positions, self.total,
                                 self.floor, weights, noise)
-            _, assignment = _solve(mod, xs, max_seconds)
+            _, assignment = _solve(mod, xs, max_seconds, accept_feasible=True)
         for i, col in assignment.items():
             result[self.ordinary[i].user_id] = self.positions[col]
         return result
