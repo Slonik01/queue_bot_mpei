@@ -14,7 +14,7 @@ from aiogram.types import (
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from queuebot.config import utc_now, utc_iso
 from queuebot.presentation import render_group_message, personal_message, ik
-from queuebot.service import DomainError
+from queuebot.service import DomainError, stale_queue_command
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -374,13 +374,39 @@ async def create_queue(message: Message, bot: Bot):
         # /close_reg, /finish_lesson and /cancel, /queue is open to everyone.
         if not message.from_user:
             return
+        # Never execute commands originally sent hours ago but delivered now.
+        # Telegram may replay pending updates after downtime or an API outage.
+        if stale_queue_command(getattr(message, 'date', None)):
+            logger.warning('Skipped stale /queue from user=%s chat=%s message=%s sent_at=%s',
+                           message.from_user.id, message.chat.id,
+                           getattr(message, 'message_id', None), getattr(message, 'date', None))
+            return
         date, time, duration = parts[-3:]
         lesson = parse_lesson_time(f'{date} {time}')
         hours = parse_registration_hours(duration)
         thread_id = getattr(message, 'message_thread_id', None)
         title = ' '.join(parts[:-3]) or default_queue_title(message, thread_id)
-        qid = SERVICE.create(message.chat.id, message.from_user.id, title, lesson, hours,
-                             message_thread_id=thread_id, use_preferences=use_preferences)
+        # The same Telegram update can be redelivered after a connection loss
+        # or process restart. Deduplicate that particular command, while still
+        # allowing separate commands for the same lesson.
+        ephemeral_id = getattr(message, 'ephemeral_message_id', None)
+        message_id = getattr(message, 'message_id', None)
+        if ephemeral_id is not None:
+            request_key = f'ephemeral:{message.from_user.id}:{ephemeral_id}'
+        elif message_id is not None:
+            request_key = f'message:{message_id}'
+        else:
+            request_key = None  # Legacy clients; no stable message identifier.
+        qid, created = SERVICE.create(
+            message.chat.id, message.from_user.id, title, lesson, hours,
+            message_thread_id=thread_id, use_preferences=use_preferences,
+            request_key=request_key, return_created=True)
+        if not created:
+            logger.info('Skipped replayed /queue message in chat=%s key=%s (queue #%s)',
+                        message.chat.id, request_key, qid)
+            return
+        logger.info('Queue #%s created by user=%s in chat=%s key=%s',
+                    qid, message.from_user.id, message.chat.id, request_key)
         await publish_group(bot, qid)
     except DomainError as exc:
         logger.debug('Queue command ignored in chat %s: %s', message.chat.id, exc)

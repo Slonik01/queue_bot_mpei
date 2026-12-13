@@ -11,12 +11,32 @@ class DomainError(Exception):
     pass
 
 
+def stale_queue_command(message_date: datetime | None, now: datetime | None = None,
+                        max_age: timedelta = timedelta(minutes=10)) -> bool:
+    """Reject old Telegram messages replayed after a disconnect/restart.
+
+    This is intentionally separate from request-key idempotency: a pre-upgrade
+    command has no saved request key, but should not create a queue overnight.
+    """
+    if message_date is None:
+        return False
+    if message_date.tzinfo is None:
+        message_date = message_date.replace(tzinfo=timezone.utc)
+    observed_at = now or utc_now()
+    return observed_at - message_date > max_age
+
+
 class QueueService:
     def __init__(self, db, cfg):
         self.db, self.cfg = db, cfg
 
     def create(self, chat_id, creator_id, title, lesson_at, hours, message_thread_id=None, *,
-               use_preferences=True):
+               use_preferences=True, request_key=None, return_created=False):
+        """Create once per Telegram command, even when an update is delivered again.
+
+        Duplicate protection is based on the message ID, NOT the lesson time:
+        several distinct requests for the same lesson are allowed.
+        """
         title = title.strip()
         if not 1 <= len(title) <= 255:
             raise DomainError('Название предмета должно содержать 1–255 символов.')
@@ -28,6 +48,12 @@ class QueueService:
         seed = secrets.token_hex(16)
         digest = ""  # Retain legacy SQLite column; no hash is shown or needed.
         with self.db.tx() as conn:
+            if request_key is not None:
+                existing = conn.execute('''SELECT id FROM queues
+                    WHERE chat_id=? AND create_request_key=?''',
+                    (chat_id, request_key)).fetchone()
+                if existing:
+                    return (existing['id'], False) if return_created else existing['id']
             if message_thread_id is None:
                 subject = conn.execute("""INSERT INTO subjects(chat_id,title) VALUES(?,?)
                     ON CONFLICT(chat_id,title) WHERE message_thread_id IS NULL
@@ -40,12 +66,13 @@ class QueueService:
             # Queue identity is the generated ID, not (subject, lesson time):
             # several submissions can run independently in the same topic.
             cur = conn.execute('''INSERT INTO queues(subject_id,chat_id,creator_id,lesson_at,
-                closes_at,status,seed,seed_hash,created_at,message_thread_id,title,use_preferences)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                closes_at,status,seed,seed_hash,created_at,message_thread_id,title,use_preferences,
+                create_request_key)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (subject['id'],chat_id,creator_id,utc_iso(lesson_at),
                  utc_iso(now+timedelta(hours=hours)),'registration',seed,digest,utc_iso(now),
-                 message_thread_id,title,int(use_preferences)))
-            return cur.lastrowid
+                 message_thread_id,title,int(use_preferences),request_key))
+            return (cur.lastrowid, True) if return_created else cur.lastrowid
 
     def signup(self, qid, uid):
         now = utc_iso(utc_now())
