@@ -19,7 +19,7 @@ QUEUE_COLUMNS = """
  status TEXT NOT NULL CHECK(status IN ('registration','active','feedback','closed','cancelled')),
  group_message_id INTEGER, message_thread_id INTEGER, seed TEXT NOT NULL, seed_hash TEXT NOT NULL,
  revision INTEGER NOT NULL DEFAULT 0,
- created_at TEXT NOT NULL, title TEXT NOT NULL,
+ created_at TEXT NOT NULL, title TEXT NOT NULL, create_request_key TEXT,
  group_synced_revision INTEGER NOT NULL DEFAULT -1, group_retry_at TEXT,
  use_preferences INTEGER NOT NULL DEFAULT 1 CHECK(use_preferences IN (0,1))
 """
@@ -90,6 +90,8 @@ CREATE INDEX IF NOT EXISTS idx_swaps_pending ON swaps(queue_id, status);
 QUEUE_INDEXES = (
     'CREATE INDEX IF NOT EXISTS idx_queues_status ON queues(status, closes_at)',
     'CREATE INDEX IF NOT EXISTS idx_queues_subject ON queues(subject_id, lesson_at)',
+    '''CREATE UNIQUE INDEX IF NOT EXISTS idx_queues_create_request
+        ON queues(chat_id, create_request_key) WHERE create_request_key IS NOT NULL''',
     """CREATE INDEX IF NOT EXISTS idx_queues_group_pending ON queues(group_retry_at, id)
         WHERE group_message_id IS NOT NULL AND group_synced_revision < revision""",
     """CREATE UNIQUE INDEX IF NOT EXISTS idx_subjects_chat_title ON subjects(chat_id, title)
@@ -198,6 +200,11 @@ class Database:
                 elif 'use_preferences' not in columns:
                     conn.execute('''ALTER TABLE queues ADD COLUMN use_preferences INTEGER
                         NOT NULL DEFAULT 1 CHECK(use_preferences IN (0,1))''')
+                # v2.10: identify the specific Telegram command, not the lesson.
+                # Separate commands may intentionally create separate queues.
+                current_cols = {row['name'] for row in conn.execute('PRAGMA table_info(queues)')}
+                if 'create_request_key' not in current_cols:
+                    conn.execute('ALTER TABLE queues ADD COLUMN create_request_key TEXT')
                 # v2.9: the previous DB triggers rejected a second queue for
                 # the same topic and lesson. Drop them in the same transaction
                 # as schema checks so existing databases are upgraded in place.
